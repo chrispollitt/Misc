@@ -27,8 +27,30 @@ sub new {
         locked   => 0,
         sessions => 0,
         log      => [],
+        # DHCP reservation page (invented addresses; "reservations" is [name, ip, mac])
+        dhcp_start   => '192.168.1.64',
+        dhcp_end     => '192.168.1.253',
+        dhcp_enabled => 1,
+        reservations => [ [ 'NAS-Box', '192.168.1.68', '02:00:00:00:00:ff' ], [ '192.168.1.71', '192.168.1.71', '02:00:00:00:00:71' ] ],
+        # "name/ip/mac/medium/addressing/active"; 192.168.1.90 is in use by a client without a reservation
+        hostinfo     => 'phone/192.168.1.70/02&#58;00&#58;00&#58;00&#58;00&#58;0a/802.11/DHCP/1|guest/192.168.1.90/02&#58;00&#58;00&#58;00&#58;00&#58;90/802.11/DHCP/1|old/192.168.1.91/02&#58;00&#58;00&#58;00&#58;00&#58;91/802.11/DHCP/0',
         %a,
     }, $class;
+}
+
+# the admin page: reservations as the router writes them (JSON, ':' as &#58;)
+sub reservation_page {
+    my ($self) = @_;
+    my @rows = map { sprintf '{"DeviceName": "%s", "MACAddress": "%s", "IPAddress": "%s", "Icon": -1}', $_->[0], do { ( my $m = $_->[2] ) =~ s/:/&#58;/g; $m }, $_->[1] } @{ $self->{reservations} };
+    return join "\n",
+      '<html><script>',
+      "var dhcpStart = htmlDecodeStr('$self->{dhcp_start}');",
+      "var dhcpEnd = htmlDecodeStr('$self->{dhcp_end}');",
+      "var dhcpEnbl = '$self->{dhcp_enabled}';",
+      "var StaticAddress = [" . join( ', ', @rows ) . "];",
+      "var hostinfo = '$self->{hostinfo}';",
+      "var sessionKey='812345678';",
+      '</script></html>';
 }
 
 sub log_of { @{ $_[0]{log} } }
@@ -58,6 +80,10 @@ sub get {
         $self->{sessions} = 0;
         return $self->_ok('bye');
     }
+    if ( $url =~ m{/advancedsetup_dhcpreservation\.html$} ) {
+        return HTTP::Response->new( 403, 'Forbidden' ) unless $self->{sessions};
+        return $self->_ok( $self->reservation_page );
+    }
     if ( $url =~ m{/rebootinfo\.html$} ) {
         return HTTP::Response->new( 403, 'Forbidden' ) unless $self->{sessions};
         $self->{rebooted}++;
@@ -68,7 +94,25 @@ sub get {
 
 sub post {
     my ( $self, $url, $form ) = @_;
+    $form = { @$form } if ref $form eq 'ARRAY';    # the module sends the lease command as ordered pairs
     push @{ $self->{log} }, "POST $url";
+    if ( $url =~ m{/dhcpdstaticlease\.cmd$} ) {
+        return HTTP::Response->new( 403, 'Forbidden' ) unless $self->{sessions};
+        $self->{last_cmd} = {%$form};
+        push @{ $self->{cmds} }, {%$form};
+        return HTTP::Response->new( 403, 'Forbidden' ) unless ( $form->{sessionKey} // '' ) eq '812345678';
+        # as the real T3200M: with the page's needthankyou field it says "Thank you." and changes nothing
+        return $self->_ok('<html>Thank you.</html>') if exists $form->{needthankyou};
+        unless ( $self->{ignore_cmds} ) {
+            if ( ( $form->{action} // '' ) eq 'add' ) {
+                push @{ $self->{reservations} }, [ $form->{static_ip}, $form->{static_ip}, $form->{mac} ];
+            }
+            elsif ( ( $form->{action} // '' ) eq 'remove' ) {
+                $self->{reservations} = [ grep { $_->[2] ne $form->{rmLst} } @{ $self->{reservations} } ];
+            }
+        }
+        return $self->_ok('<html>thank you</html>');
+    }
     return HTTP::Response->new( 404, 'Not Found' ) unless $url =~ m{/login\.cgi$};
     $self->{last_form} = {%$form};
 

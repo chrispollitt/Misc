@@ -8,6 +8,7 @@ our $VERSION = '0.01';
 use Carp qw(croak);
 use Math::BigInt;
 use MIME::Base64 qw(encode_base64);
+use JSON::PP ();    # core: the reservation page carries its list as a JSON array
 
 =head1 NAME
 
@@ -63,6 +64,9 @@ Credentials are only needed for C<login>.
 
 Like C<new>, but C<user> and C<password> come from the vault. Extra argument
 C<auth_cmd> (array ref, default C<['auth']>) lets tests substitute a fake.
+C<vault_host> is the name the vault knows the router by when that differs from the
+address C<host> reaches it at (cmrouter does not resolve on cpbee: C<< host =E<gt>
+'192.168.1.254', vault_host =E<gt> 'cmrouter' >>); default: C<host>.
 
 =cut
 
@@ -87,7 +91,8 @@ sub new_from_vault {
     my ( $class, %a ) = @_;
     my $host = defined $a{host} ? $a{host} : 'cmrouter';
     my @cmd = @{ delete( $a{auth_cmd} ) || ['auth'] };
-    my ( $user, $pass ) = _vault_login( $host, @cmd );
+    my $vault_host = defined $a{vault_host} ? delete $a{vault_host} : $host;
+    my ( $user, $pass ) = _vault_login( $vault_host, @cmd );
     return $class->new( %a, host => $host, user => $user, password => $pass );
 }
 
@@ -314,20 +319,7 @@ sub parse_home {
     croak "page has no router status variables (login page only, or not a T3200M)"
       unless defined $hostinfo || defined $devinfo || defined $link;
 
-    my @hosts;
-    for my $e ( split /\|/, defined $hostinfo ? $hostinfo : '' ) {
-        my ( $name, $ip, $mac, $medium, $addr, $active ) = split( m{/}, $e, -1 );
-        next unless defined $ip && length $ip;
-        push @hosts,
-          {
-            name       => $name,
-            ip         => $ip,
-            mac        => lc( $mac // '' ),
-            medium     => $medium,
-            addressing => $addr,
-            active     => ( defined $active && $active eq '1' ) ? 1 : 0,
-          };
-    }
+    my @hosts = _parse_hostinfo($hostinfo);
 
     my $v = sub { my $x = _js_var( $html, $_[0] ); defined $x ? $x : '' };
     my %wan = (
@@ -361,6 +353,26 @@ sub parse_home {
     };
 }
 
+# "name/ip/mac/medium/addressing/active|..." (already HTML-decoded) -> list of host hash refs
+sub _parse_hostinfo {
+    my ($hostinfo) = @_;
+    my @hosts;
+    for my $e ( split /\|/, defined $hostinfo ? $hostinfo : '' ) {
+        my ( $name, $ip, $mac, $medium, $addr, $active ) = split( m{/}, $e, -1 );
+        next unless defined $ip && length $ip;
+        push @hosts,
+          {
+            name       => $name,
+            ip         => $ip,
+            mac        => lc( $mac // '' ),
+            medium     => $medium,
+            addressing => $addr,
+            active     => ( defined $active && $active eq '1' ) ? 1 : 0,
+          };
+    }
+    return @hosts;
+}
+
 sub parse_rsa_key {
     my ($html) = @_;
     return unless $html =~ /new\s+RSAKeyPair\(\s*"([0-9A-Fa-f]+)"\s*,\s*"[0-9A-Fa-f]+"\s*,\s*"([0-9A-Fa-f]+)"/;
@@ -372,7 +384,12 @@ sub parse_rsa_key {
 sub _js_var {
     my ( $html, $name ) = @_;
     return unless $html =~ /\bvar\s+\Q$name\E\s*=\s*(?:htmlDecodeStr\(\s*)?(['"])(.*?)\1/s;
-    my $s = $2;
+    return _unentity($2);
+}
+
+# what the router's htmlDecodeStr does to a value
+sub _unentity {
+    my ($s) = @_;
     $s =~ s/&#(\d{1,3});/chr($1)/ge;
     $s =~ s/&lt;/</g;
     $s =~ s/&gt;/>/g;
@@ -465,6 +482,168 @@ sub wait_until_up {
         return 0 if time >= $deadline;
         sleep $interval;
     }
+}
+
+=head1 DHCP RESERVATIONS
+
+The router's C<advancedsetup_dhcpreservation.html> page (Advanced Setup, IP Address,
+DHCP Reservation) pins a LAN client's MAC address to a fixed address in its DHCP
+pool. These calls do what that page does; all of them need a logged-in session.
+
+=head2 reservations
+
+List of hash refs, one per reservation: C<name> (the router shows the address when
+it has no name), C<ip>, C<mac> (lower case).
+
+=head2 dhcp_range
+
+Hash ref C<{ start, end, enabled }>: the pool reservations must come from.
+
+=head2 reserve(mac =E<gt> $mac, ip =E<gt> $ip, confirm =E<gt> 1)
+
+Adds a reservation. Refuses (croaks, nothing sent) unless C<confirm> is exactly 1,
+and, like the page's own script, when the DHCP server is off, the MAC or address is
+malformed, the address is outside the pool, either one is already in a reservation,
+or the address is in use right now by another MAC. With C<< dry_run =E<gt> 1 >> (and
+no C<confirm>) it makes all those checks and sends nothing. C<mac> may be C<aa:bb:..>,
+C<aa-bb-..> or twelve hex digits. After the request it reads the list again and
+croaks unless the reservation is there. Returns true.
+
+=head2 unreserve(mac =E<gt> $mac, confirm =E<gt> 1)
+
+Removes the reservation for a MAC. Same C<confirm> and C<dry_run> rules; croaks if the MAC has no
+reservation, and if it is still listed afterwards. Returns true.
+
+The requests are the page's own: C<POST dhcpdstaticlease.cmd> with C<action=add>,
+C<mac>, C<static_ip> or C<action=remove>, C<rmLst>, plus the page's C<sessionKey>
+(the router's C<encrypt_query> does nothing in this firmware), except for the page's
+C<needthankyou> field: sent with it, the live router only shows "Thank you." and
+changes nothing, so it is left out.
+
+=head2 normalize_mac($text)
+
+C<aa:bb:cc:dd:ee:ff> (lower case) from any of the accepted spellings, or undef.
+
+=head2 parse_reservation_page($html)
+
+Parses the page into C<{ reservations, range, hosts, session_key }>.
+
+=cut
+
+my $RES_PAGE = 'advancedsetup_dhcpreservation.html';
+
+sub normalize_mac {
+    my ($m) = @_;
+    return unless defined $m;
+    my $h;
+    if    ( $m =~ /\A[0-9a-f]{12}\z/i )                                  { $h = $m }
+    elsif ( $m =~ /\A[0-9a-f]{2}([:\-])(?:[0-9a-f]{2}\1){4}[0-9a-f]{2}\z/i ) { ( $h = $m ) =~ s/[:\-]//g }
+    else                                                                   { return }
+    return join ':', lc($h) =~ /(..)/g;
+}
+
+sub _ip_num {
+    my ($ip) = @_;
+    return unless defined $ip && $ip =~ /\A(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\z/;
+    return if grep { $_ > 255 } $1, $2, $3, $4;
+    return ( $1 << 24 ) | ( $2 << 16 ) | ( $3 << 8 ) | $4;
+}
+
+sub parse_reservation_page {
+    my ($html) = @_;
+    croak "no reservation list on the page (not a T3200M, or the firmware changed)"
+      unless $html =~ /\bvar\s+StaticAddress\s*=\s*(\[.*?\])\s*;/s;
+    my $json = $1;
+    my $rows = eval { JSON::PP->new->decode($json) };
+    croak "cannot read the reservation list: " . ( $@ || 'not a list' ) unless ref $rows eq 'ARRAY';
+    my @res = map {
+        {
+            name => _unentity( $_->{DeviceName} // '' ),
+            ip   => _unentity( $_->{IPAddress}  // '' ),
+            mac  => lc _unentity( $_->{MACAddress} // '' ),
+        }
+    } @$rows;
+    my $v = sub { my $x = _js_var( $html, $_[0] ); defined $x ? $x : '' };
+    return {
+        reservations => \@res,
+        range        => { start => $v->('dhcpStart'), end => $v->('dhcpEnd'), enabled => $v->('dhcpEnbl') eq '1' ? 1 : 0 },
+        hosts        => [ _parse_hostinfo( $v->('hostinfo') ) ],
+        session_key  => $v->('sessionKey'),
+    };
+}
+
+sub _reservation_info {
+    my ($self) = @_;
+    croak "DHCP reservations need a logged-in session (call login first)" unless $self->{logged_in};
+    my $res = $self->{ua}->get( $self->_url($RES_PAGE) );
+    croak "router $self->{host} refused the reservation page: " . $res->status_line
+      if !$res->is_success || $res->decoded_content =~ /name="inputPassword"/;
+    return parse_reservation_page( $res->decoded_content );
+}
+
+sub reservations { @{ $_[0]->_reservation_info->{reservations} } }
+sub dhcp_range   { $_[0]->_reservation_info->{range} }
+
+# POST dhcpdstaticlease.cmd as the page's script does (@form = ordered name => value pairs, the first
+# being action); croaks when the router says no.  NOT sent: the page's needthankyou field.  With it the
+# live T3200M answers "Thank you." and changes nothing (checked on the real router, Nov 2026).
+sub _lease_cmd {
+    my ( $self, $info, @form ) = @_;
+    my $res = $self->{ua}->post(
+        $self->_url('dhcpdstaticlease.cmd'),
+        [ @form, sessionKey => $info->{session_key} ],
+        Referer => $self->_url($RES_PAGE),
+    );
+    croak "router $self->{host} refused the $form[1] request: " . $res->status_line
+      if !$res->is_success || $res->decoded_content =~ /name="inputPassword"/;
+    return $res;
+}
+
+sub reserve {
+    my ( $self, %o ) = @_;
+    croak "reserve needs confirm => 1" unless $o{dry_run} || ( defined $o{confirm} && $o{confirm} eq '1' );
+    croak "reserve needs a logged-in session (call login first)" unless $self->{logged_in};
+    my $mac = normalize_mac( $o{mac} ) // croak "invalid MAC address: " . ( $o{mac} // 'undef' );
+    my $ip  = $o{ip};
+    my $n   = _ip_num($ip) // croak "invalid IP address: " . ( $ip // 'undef' );
+
+    my $info = $self->_reservation_info;
+    my $rng  = $info->{range};
+    croak "the router's DHCP server is disabled" unless $rng->{enabled};
+    my ( $lo, $hi ) = ( _ip_num( $rng->{start} ), _ip_num( $rng->{end} ) );
+    croak "$ip is outside the DHCP pool ($rng->{start} - $rng->{end})"
+      if !defined $lo || !defined $hi || $n < $lo || $n > $hi;
+    for my $r ( @{ $info->{reservations} } ) {
+        croak "$mac already has a reservation ($r->{ip})" if $r->{mac} eq $mac;
+        croak "$ip is already reserved for $r->{mac}"     if $r->{ip} eq $ip;
+    }
+    for my $h ( @{ $info->{hosts} } ) {
+        croak "$ip is in use now by $h->{mac} ($h->{name}); reserve it for that MAC, or pick another address"
+          if $h->{active} && $h->{ip} eq $ip && $h->{mac} ne $mac;
+    }
+
+    return 1 if $o{dry_run};
+    $self->_lease_cmd( $info, action => 'add', mac => $mac, static_ip => $ip );
+    my ($got) = grep { $_->{mac} eq $mac } $self->reservations;
+    croak "router accepted the request but $mac is not in its reservation list" unless $got;
+    croak "router reserved $mac as $got->{ip}, not $ip" unless $got->{ip} eq $ip;
+    return 1;
+}
+
+sub unreserve {
+    my ( $self, %o ) = @_;
+    croak "unreserve needs confirm => 1" unless $o{dry_run} || ( defined $o{confirm} && $o{confirm} eq '1' );
+    croak "unreserve needs a logged-in session (call login first)" unless $self->{logged_in};
+    my $mac = normalize_mac( $o{mac} ) // croak "invalid MAC address: " . ( $o{mac} // 'undef' );
+
+    my $info = $self->_reservation_info;
+    croak "$mac has no reservation" unless grep { $_->{mac} eq $mac } @{ $info->{reservations} };
+
+    return 1 if $o{dry_run};
+    $self->_lease_cmd( $info, action => 'remove', rmLst => $mac );
+    croak "router accepted the request but $mac is still in its reservation list"
+      if grep { $_->{mac} eq $mac } $self->reservations;
+    return 1;
 }
 
 =head1 AUTHOR

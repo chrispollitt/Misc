@@ -1,10 +1,18 @@
 #!/usr/bin/perl
-# cmrouter - read-only look at the Actiontec T3200M (see Router::Actiontec::T3200M)
+# cmrouter - look at, and with --yes change the DHCP reservations of, the Actiontec T3200M
+# (see Router::Actiontec::T3200M)
 #
-#   cmrouter [--host NAME] [--login] status|hosts|wan|device
+#   cmrouter [--host NAME] [--vault-host NAME] [--login] status|hosts|wan|device
+#   cmrouter [--host NAME] [--vault-host NAME] reservations
+#   cmrouter [--host NAME] [--vault-host NAME] [--yes] reserve MAC IP
+#   cmrouter [--host NAME] [--vault-host NAME] [--yes] unreserve MAC
 #
 # Without --login only the public home page is read. With --login the login
-# comes from the vault (auth get https HOST --with-login).
+# comes from the vault (auth get https VAULT-HOST --with-login). The reservation
+# commands always log in. reserve/unreserve make every check and print what they
+# would do; they change the router only with --yes.
+# --host is where the router answers (an address when "cmrouter" does not resolve,
+# as on cpbee), --vault-host the name the vault knows it by (default: --host).
 use strict;
 use warnings;
 use FindBin qw($Bin);
@@ -12,12 +20,15 @@ use lib "$Bin/../lib";
 use Getopt::Long qw(GetOptions);
 use Router::Actiontec::T3200M;
 
-my ( $host, $login ) = ( 'cmrouter', 0 );
-GetOptions( 'host=s' => \$host, 'login!' => \$login ) or die "usage: $0 [--host H] [--login] status|hosts|wan|device\n";
+my ( $host, $login, $vault_host, $yes ) = ( 'cmrouter', 0, undef, 0 );
+my $usage = "usage: $0 [--host H] [--vault-host V] [--login] status|hosts|wan|device|reservations\n"
+  . "       $0 [--host H] [--vault-host V] [--yes] reserve MAC IP | unreserve MAC\n";
+GetOptions( 'host=s' => \$host, 'vault-host=s' => \$vault_host, 'login!' => \$login, 'yes!' => \$yes ) or die $usage;
 my $cmd = shift(@ARGV) // 'status';
+$login = 1 if $cmd =~ /\A(?:reservations|reserve|unreserve)\z/;    # admin page: needs the login
 
 my $r = $login
-  ? Router::Actiontec::T3200M->new_from_vault( host => $host )
+  ? Router::Actiontec::T3200M->new_from_vault( host => $host, vault_host => $vault_host )
   : Router::Actiontec::T3200M->new( host => $host );
 $r->login if $login;
 
@@ -39,6 +50,27 @@ elsif ( $cmd eq 'status' ) {
       @$w{qw(link isp_status ip gateway)};
     printf "logged in: %s\n", $r->logged_in ? 'yes' : 'no';
 }
+elsif ( $cmd eq 'reservations' ) {
+    my $g = $r->dhcp_range;
+    printf "DHCP pool %s - %s (%s)\n", @$g{qw(start end)}, $g->{enabled} ? 'on' : 'OFF';
+    printf "%-22s %-15s %s\n", qw(NAME IP MAC);
+    printf "%-22s %-15s %s\n", @$_{qw(name ip mac)} for sort { _ipsort($a) <=> _ipsort($b) } $r->reservations;
+}
+elsif ( $cmd eq 'reserve' || $cmd eq 'unreserve' ) {
+    my ( $mac, $ip ) = @ARGV;
+    die $usage unless defined $mac && ( $cmd eq 'unreserve' ? @ARGV == 1 : @ARGV == 2 );
+    my @args = ( mac => $mac, $cmd eq 'reserve' ? ( ip => $ip ) : (), $yes ? ( confirm => 1 ) : ( dry_run => 1 ) );
+    my $ok = eval { $cmd eq 'reserve' ? $r->reserve(@args) : $r->unreserve(@args) };
+    if ( !$ok ) {
+        ( my $e = $@ ) =~ s/ at \S+ line \d+\.?\n?\z//;
+        $r->logout;
+        die "cmrouter: $e\n";
+    }
+    my $m = Router::Actiontec::T3200M::normalize_mac($mac);
+    my $what = $cmd eq 'reserve' ? "reserve $ip for $m" : "remove the reservation for $m";
+    print $yes ? "done: $what\n" : "checks pass; would $what (add --yes to do it)\n";
+}
 else { die "unknown command: $cmd\n" }
+sub _ipsort { my @o = split /\./, $_[0]{ip}; ( ( $o[0] * 256 + $o[1] ) * 256 + $o[2] ) * 256 + $o[3] }
 $r->logout;
 exit( $cmd eq 'status' && !$r->internet_up ? 1 : 0 );
