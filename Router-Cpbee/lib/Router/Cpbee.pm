@@ -251,10 +251,11 @@ sub logout { $_[0] }
 
 =head2 reboot(confirm => 1)
 
-Reboots cpbee with C<sudo -n systemctl reboot>. Refuses without C<< confirm => 1 >>.
-Needs passwordless sudo for that one command on cpbee; if sudo wants a password
-the call croaks and nothing happens. It also takes the whole LAN offline while it
-reboots. The ssh connection dropping as the box goes down counts as success.
+Reboots cpbee with C<systemctl reboot> as root, through C<sudo-mfa> like the reservations (see
+L</DHCP RESERVATIONS>: password from C<~/.mu-tickets>, one-time code from the vault, so the vault must be
+unlocked). Refuses without C<< confirm => 1 >>. If C<sudo-mfa> cannot get in the call croaks and nothing
+happens. It also takes the whole LAN offline while it reboots. The connection dropping as the box goes down counts
+as success, unless C<sudo-mfa> had said it could not log in.
 
 =head2 wait_until_up(timeout => 300, interval => 5)
 
@@ -266,17 +267,12 @@ sub reboot {
     my ( $self, %o ) = @_;
     croak "reboot needs confirm => 1" unless defined $o{confirm} && $o{confirm} eq '1';
     $self->login;    # croaks if cpbee does not answer: then a dropped connection below really means "going down"
-    my $out = eval { $self->_run("sudo -n systemctl reboot 2>&1; echo rc=\$?\n") };
+    my $out = eval { $self->_run_root("systemctl reboot 2>&1\n") };
     if ( !defined $out ) {
-        # the connection died as the machine went down: expected
-        return 1;
+        die $@ if $@ =~ /no answer in/;    # sudo-mfa hanging is not the machine going down
+        return 1;                          # the connection died as the machine went down: expected
     }
-    if ( $out =~ /rc=(\d+)/ && $1 != 0 ) {
-        ( my $why = $out ) =~ s/\s*rc=\d+\s*\z//;
-        $why =~ s/\s+/ /g;
-        croak "cpbee refused the reboot ($why); sudo -n needs passwordless sudo for systemctl reboot";
-    }
-    return 1;
+    return $self->_root_check( 'the reboot', $out, lost_ok => 1 );
 }
 
 sub wait_until_up {
@@ -469,18 +465,26 @@ sub _change {
       : 'echo "dnsmasq not restarted: the change applies at its next restart"';
     my %fill = ( DIR => $self->{dnsmasq_d}, EDIT => $edit, DNSMASQ => $self->{dnsmasq}, RESTART => $restart );
     ( my $body = $CHANGE_BODY ) =~ s/\@(DIR|EDIT|DNSMASQ|RESTART)\@/$fill{$1}/g;
-    my $out = $self->_run_root($body);
+    return $self->_root_check( 'the change', $self->_run_root($body) );
+}
+
+# What sudo-mfa says when it could not get in (see net-login), as opposed to what the script or a dropped connection says.
+my $SUDO_FAILED = qr/login failed|password rejected|code rejected|giving up|no new \d+-digit code|no one-time code|no entry for|no password given|not in the sudoers|may not run sudo|a password is required|a terminal is required|permission denied|timed out/i;    # allowlist secret
+
+# Make sense of what _run_root returned: true when the script said rc=0, else croak with what was said.
+# lost_ok: no rc at all is also fine unless sudo-mfa said it could not log in (the machine went down under us, as it does on a reboot).
+sub _root_check {
+    my ( $self, $what, $out, %o ) = @_;
     $out =~ s/\r//g;
     my ( $why, $rc ) = $out =~ /\A(.*?)\s*\brc=(\d+)\s*\z/s ? ( $1, $2 ) : ( $out, undef );
-    if ( !defined $rc || $rc != 0 ) {
-        # sudo-mfa shows its prompts and its own messages in the output: keep what is left once the prompts are gone
-        $why = join ' ', grep { /\S/ && !/\[sudo\] password for|verification code\s*:\s*$/i } split /\n/, $why;    # allowlist secret
-        $why .= ( length $why ? '; ' : '' ) . "no answer from the script, so nothing is known to have changed" unless defined $rc;
-        $why .= "; check that this works: " . join( ' ', @{ $self->{sudo} } ) . " true"
-          if !defined $rc || $why =~ /password|sudoers|not allowed|vault|code|ticket/i;
-        croak "$self->{host} refused the change ($why)";
-    }
-    return 1;
+    return 1 if defined $rc && $rc == 0;
+    # sudo-mfa shows its prompts and its own messages in the output: keep what is left once the prompts are gone
+    $why = join ' ', grep { /\S/ && !/\[sudo\] password for|verification code\s*:\s*$/i } split /\n/, $why;    # allowlist secret
+    return 1 if !defined $rc && $o{lost_ok} && $why !~ $SUDO_FAILED;
+    $why .= ( length $why ? '; ' : '' ) . "no answer from the script, so nothing is known to have changed" unless defined $rc;
+    $why .= "; check that this works: " . join( ' ', @{ $self->{sudo} } ) . " true"
+      if !defined $rc || $why =~ $SUDO_FAILED || $why =~ /vault|ticket/i;
+    croak "$self->{host} refused $what ($why)";
 }
 
 # Run a script as root on cpbee, by way of sudo-mfa (or whatever `sudo` names); returns its output, which ends in rc=N.

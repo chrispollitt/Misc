@@ -63,7 +63,7 @@ Differences the layer hides: the D-Link only lists DHCP clients, so each counts 
 | call | cmrouter | vr180 | cpbee |
 |---|---|---|---|
 | hosts, wan, device, uptime, internet_up | yes | yes | yes |
-| reboot | yes | yes | yes (never run live: it takes the whole LAN down) |
+| reboot | yes | yes | yes (through sudo-mfa: vault unlocked; never run live, it takes the whole LAN down) |
 | `wan.up_secs` | no | yes | no |
 | `wan.lease_secs` | yes | no | yes |
 | `hosts.reserved`, `hosts.lease` | no | yes | yes |
