@@ -479,7 +479,10 @@ sub _root_check {
     my ( $why, $rc ) = $out =~ /\A(.*?)\s*\brc=(\d+)\s*\z/s ? ( $1, $2 ) : ( $out, undef );
     return 1 if defined $rc && $rc == 0;
     # sudo-mfa shows its prompts and its own messages in the output: keep what is left once the prompts are gone
-    $why = join ' ', grep { /\S/ && !/\[sudo\] password for|verification code\s*:\s*$/i } split /\n/, $why;    # allowlist secret
+    # (a prompt has no newline after it, so sudo-mfa's own message often follows it on the same line: cut the prompt, keep the rest)
+    $why =~ s/\[sudo\] password for [^\n:]*: ?//gi;    # allowlist secret
+    $why =~ s/(?:verification code|token)[^\n:]*: ?//gi;
+    $why = join ' ', grep { /\S/ } split /\n/, $why;
     return 1 if !defined $rc && $o{lost_ok} && $why !~ $SUDO_FAILED;
     $why .= ( length $why ? '; ' : '' ) . "no answer from the script, so nothing is known to have changed" unless defined $rc;
     $why .= "; check that this works: " . join( ' ', @{ $self->{sudo} } ) . " true"

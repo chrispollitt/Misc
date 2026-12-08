@@ -29,7 +29,7 @@ sub fixture {
     spew( "$dir/dnsmasq",
         "#!/bin/sh\ngrep -qi badname '$file' 2>/dev/null && { echo 'dnsmasq: bad name'; exit 1; }\nexit 0\n", 1 );
     spew( "$dir/restart", "#!/bin/sh\necho x >> '$dir/restarts'\n[ -e '$dir/failrestart' ] && exit 1\nexit 0\n", 1 );
-    spew( "$dir/nosudo",  "#!/bin/sh\necho '[sudo] password for chris: '\necho 'sudo-mfa: login failed (it said: a password is required)'\nexit 1\n", 1 );
+    spew( "$dir/nosudo",  "#!/bin/sh\nprintf '%s' '[sudo] password for chris: '\necho 'sudo-mfa: login failed (it said: a password is required)'\nexit 1\n", 1 );
     my $runner = sub {
         my ($script) = @_;
         if ( $script =~ /=== end/ ) {
