@@ -32,6 +32,9 @@ dhcp-host=02:00:00:00:10:4d,cmdesktop,192.168.10.77
 dhcp-host=02:00:00:00:10:49,cmlaptop,192.168.10.73
 dhcp-host=02:00:00:00:10:42,cmprinter,192.168.10.66
 dhcp-host=02:00:00:00:10:aa,spare,192.168.10.90
+=== reserved
+# managed by Router::Cpbee (cpbee-router reserve / unreserve); setup-router.sh leases has its own file
+dhcp-host=02:00:00:00:10:aa,spare,192.168.10.90
 === online
                 Online state: online
 === end
