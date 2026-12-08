@@ -5,7 +5,8 @@ router on `wan0` (dnsmasq + nftables + systemd-networkd; set up by `POSIX/cmpi-r
 It is the sibling of [`Router::Actiontec::T3200M`](../Router-Actiontec-T3200M): the same calls and result shapes,
 so a script can be pointed at either router.
 
-Core Perl only (`JSON::PP`, `IPC::Open2`). Nothing is installed on cpbee and no password is involved.
+Core Perl only (`JSON::PP`, `IPC::Open2`). Nothing is installed on cpbee and no password is involved. Reading is
+read-only; the only changes are `reboot` and the DHCP reservations below, each behind `confirm => 1`.
 
 ## How it works
 
@@ -22,6 +23,41 @@ uptime and load. On cpbee itself the script runs locally. About 0.5 s per call.
 | `device` | `hostname model kernel uptime_secs load1 load5 load15` |
 | `login`, `logout` | reachability check / no-op (kept for parity with the T3200M module) |
 | `reboot(confirm => 1)`, `wait_until_up` | `sudo -n systemctl reboot` on cpbee; **not run live**. Needs passwordless sudo for that command, otherwise it croaks and nothing happens. It takes the whole LAN offline |
+
+## DHCP reservations
+
+cpbee is a Debian box, so a "reservation" is a dnsmasq `dhcp-host=MAC,NAME,IP` line. Two files hold them in `/etc/dnsmasq.d`:
+
+* `leases.conf`: written by `setup-router.sh leases` from `middle/devices.txt` (in `POSIX/cmpi-router`), and rewritten on every run.
+* `reservations.conf`: written by this module. `setup-router.sh` never touches it, so the two do not overwrite each other.
+
+| Call | What |
+|---|---|
+| `reservations` | all `dhcp-host` lines with an address, from both files: `name ip mac managed` (`managed` = in `reservations.conf`) |
+| `dhcp_range` | `start end enabled`: the dynamic pool |
+| `reserve(mac, ip, name, confirm => 1)` | adds a line; `dry_run => 1` makes the checks only |
+| `unreserve(mac, confirm => 1)` | removes it; only lines in `reservations.conf` (a `leases.conf` one is changed in `devices.txt`) |
+
+Checks, as in the T3200M module (which only differs by the pool rule): MAC and address well formed; address in the LAN, not cpbee
+itself, not network/broadcast; MAC, address and name not already reserved (in either file); address not in use by another MAC now.
+Unlike the T3200M the address must be **outside** the dynamic pool, as in `setup-router.sh leases`.
+
+Writing is one script, run as root on cpbee through **`sudo-mfa cpbee`** (`POSIX/net-utils`): cpbee's sudo wants a password and a one-time
+code, and `sudo-mfa` answers both (password from `~/.mu-tickets`, code from the vault, so the vault must be unlocked). The script goes over as
+`sudo-mfa cpbee sh -c 'echo BASE64 | base64 -d | sh; echo "rc=$?"'`, so each change costs one code. It edits the file, runs
+`dnsmasq --test` on the whole configuration and restarts dnsmasq, and puts the old file back if either fails. If `sudo-mfa` cannot get in
+(vault locked, wrong password, no answer in 180 s) the call croaks with what it said and nothing has changed; try `sudo-mfa cpbee true` first.
+Run on cpbee itself it uses `sudo-mfa --local`. Reads and dry runs never need sudo. Hosts pick up the address when they next renew or reconnect.
+
+`setup-router.sh leases` refuses a `devices.txt` line whose MAC, address or name is already in `reservations.conf`, before it writes anything
+(dnsmasq would otherwise fail to restart on the duplicate).
+
+```bash
+perl bin/cpbee-router reservations
+perl bin/cpbee-router reserve 02:00:00:00:10:bb 192.168.10.20 printer2          # checks only
+perl bin/cpbee-router --yes reserve 02:00:00:00:10:bb 192.168.10.20 printer2    # does it
+perl bin/cpbee-router --yes unreserve 02:00:00:00:10:bb
+```
 
 An `active` host is one the kernel has in its neighbour table now (not `FAILED`/`INCOMPLETE`); a lease alone
 does not make a host active, because dnsmasq keeps leases for 12 h after a device leaves.

@@ -38,6 +38,17 @@ is( $w->{addressing}, 'DHCP', 'dhcp address' );
 is( $w->{lease_secs}, 1598694, 'lease seconds' );
 is( $w->{mac}, '02:00:00:00:01:68', 'wan mac' );
 
+is_deeply( $d->{range}, { start => '192.168.10.100', end => '192.168.10.250', enabled => 1 }, 'dhcp pool' );
+is_deeply( $d->{lan}, { ifname => 'lan0', ip => '192.168.10.1', prefixlen => 24 }, 'cpbee on the LAN' );
+is_deeply( [ map { "$_->{ip} $_->{mac} $_->{name} $_->{managed}" } @{ $d->{reservations} } ],
+    [ '192.168.10.66 02:00:00:00:10:42 cmprinter 0', '192.168.10.73 02:00:00:00:10:49 cmlaptop 0',
+      '192.168.10.77 02:00:00:00:10:4d cmdesktop 0',  '192.168.10.90 02:00:00:00:10:aa spare 1' ],
+    'reservations by address; only the one in reservations.conf is managed' );
+is( scalar @{ Router::Cpbee::parse_snapshot( $text =~ s/=== dnsmasq\n.*?=== reserved/=== dnsmasq\ninterface=lan0\n=== reserved/sr )->{reservations} },
+    0, 'no dhcp-host lines: no reservations' );
+is( Router::Cpbee::parse_snapshot( $text =~ s/dhcp-range=[^\n]*\n//r )->{range}{enabled}, 0, 'no dhcp-range: pool not enabled' );
+is( Router::Cpbee::parse_snapshot( $text =~ s/dhcp-range=/dhcp-range=set:lan,/r )->{range}{start}, '192.168.10.100', 'set: tag skipped in dhcp-range' );
+
 my $dev = $d->{device};
 is( $dev->{hostname}, 'cpbee', 'hostname' );
 is( $dev->{kernel}, 'Linux 6.12.111+deb13-amd64', 'kernel' );

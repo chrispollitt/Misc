@@ -1,7 +1,14 @@
 #!/usr/bin/perl
-# cpbee-router - read-only look at the cpbee router (see Router::Cpbee)
+# cpbee-router - look at the cpbee router, and with --yes change its DHCP reservations (see Router::Cpbee)
 #
-#   cpbee-router [--host NAME] [--probe HOST[:PORT] | --no-probe] status|hosts|wan|device
+#   cpbee-router [--host NAME] [--probe HOST[:PORT] | --no-probe] status|hosts|wan|device|reservations
+#   cpbee-router [--host NAME] [--yes] reserve MAC IP [NAME]
+#   cpbee-router [--host NAME] [--yes] unreserve MAC
+#
+# reserve/unreserve make every check and print what they would do; they change cpbee only with --yes.
+# Changing is done as root through `sudo-mfa cpbee` (password from ~/.mu-tickets, one-time code from the vault: unlock
+# the vault first); the file written is /etc/dnsmasq.d/reservations.conf, never the leases.conf that
+# `setup-router.sh leases` owns, and that mode refuses a devices.txt line that clashes with this file.
 use strict;
 use warnings;
 use FindBin qw($Bin);
@@ -9,9 +16,11 @@ use lib "$Bin/../lib";
 use Getopt::Long qw(GetOptions);
 use Router::Cpbee;
 
-my ( $host, $probe ) = ( 'cpbee', '1.1.1.1:443' );    # TCP probe: the upstream router drops ping
-GetOptions( 'host=s' => \$host, 'probe=s' => \$probe, 'no-probe' => sub { $probe = undef } )
-  or die "usage: $0 [--host H] [--probe HOST[:PORT] | --no-probe] status|hosts|wan|device\n";
+my ( $host, $probe, $yes ) = ( 'cpbee', '1.1.1.1:443', 0 );    # TCP probe: the upstream router drops ping
+my $usage = "usage: $0 [--host H] [--probe HOST[:PORT] | --no-probe] status|hosts|wan|device|reservations\n"
+  . "       $0 [--host H] [--yes] reserve MAC IP [NAME] | unreserve MAC\n";
+GetOptions( 'host=s' => \$host, 'probe=s' => \$probe, 'no-probe' => sub { $probe = undef }, 'yes!' => \$yes )
+  or die $usage;
 my $cmd = shift(@ARGV) // 'status';
 my $r   = Router::Cpbee->new( host => $host );
 
@@ -37,4 +46,27 @@ elsif ( $cmd eq 'status' ) {
       @$w{qw(link isp_status ip gateway)};
     exit( $up ? 0 : 1 );
 }
-else { die "unknown command: $cmd\n" }
+elsif ( $cmd eq 'reservations' ) {
+    my $snap = $r->snapshot;
+    my $g    = $snap->{range};
+    printf "DHCP pool %s - %s (%s); reservations go outside it\n", @$g{qw(start end)}, $g->{enabled} ? 'on' : 'OFF';
+    printf "%-22s %-15s %-17s %s\n", qw(NAME IP MAC FILE);
+    printf "%-22s %-15s %-17s %s\n", $_->{name} || '-', @$_{qw(ip mac)},
+      $_->{managed} ? 'reservations.conf' : 'other (setup-router.sh leases?)'
+      for @{ $snap->{reservations} };
+}
+elsif ( $cmd eq 'reserve' || $cmd eq 'unreserve' ) {
+    my ( $mac, $ip, $name ) = @ARGV;
+    die $usage unless defined $mac && ( $cmd eq 'unreserve' ? @ARGV == 1 : @ARGV == 2 || @ARGV == 3 );
+    my @args = ( mac => $mac, $cmd eq 'reserve' ? ( ip => $ip, name => $name ) : (),
+        $yes ? ( confirm => 1 ) : ( dry_run => 1 ) );
+    my $ok = eval { $cmd eq 'reserve' ? $r->reserve(@args) : $r->unreserve(@args) };
+    if ( !$ok ) {
+        ( my $e = $@ ) =~ s/ at \S+ line \d+\.?\n?\z//;
+        die "cpbee-router: $e\n";
+    }
+    my $m    = Router::Cpbee::normalize_mac($mac);
+    my $what = $cmd eq 'reserve' ? "reserve $ip for $m" . ( defined $name ? " as $name" : '' ) : "remove the reservation for $m";
+    print $yes ? "done: $what\n" : "checks pass; would $what (add --yes to do it)\n";
+}
+else { die "unknown command: $cmd\n$usage" }
