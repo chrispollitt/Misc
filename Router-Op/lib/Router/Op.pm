@@ -83,7 +83,7 @@ C<< $r->supports('CALL') >> first.
     device          yes        yes     yes
     uptime          yes        yes     yes
     internet_up     yes        yes     yes
-    reboot          yes        yes     yes     (cpbee: never run live; takes the whole LAN down)
+    reboot          yes        yes     yes     (cpbee: through sudo-mfa, so the vault must be unlocked; never run live; takes the whole LAN down)
     wan.up_secs     no         yes     no
     wan.lease_secs  yes        no      yes
     hosts.reserved  no         yes     yes

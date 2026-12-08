@@ -1,6 +1,6 @@
 #!/usr/bin/perl
 # Stands in for `ssh cpbee sh -s`: reads the script on stdin, answers like cpbee.
-# Env FAKE_SSH_MODE: normal (default) | nosudo | down | reboot_ok | silent
+# Env FAKE_SSH_MODE: normal (default) | down.  (Root commands do not come through here: see fake_sudo_mfa.pl.)
 use strict;
 use warnings;
 use File::Basename qw(dirname);
@@ -13,11 +13,6 @@ if ( $script =~ /=== end/ ) {
     open( my $f, '<', dirname(__FILE__) . '/../data/snapshot.txt' ) or die $!;
     local $/;
     print scalar <$f>;
-}
-elsif ( $script =~ /systemctl reboot/ ) {
-    if    ( $mode eq 'nosudo' ) { print "sudo: a password is required\nrc=1\n" }
-    elsif ( $mode eq 'reboot_ok' ) { }    # ssh drops: no output at all
-    else                          { print "rc=0\n" }
 }
 elsif ( $script =~ m{/dev/tcp/} ) {
     print( ( $ENV{FAKE_PING} || 'yes' ) . "\n" );

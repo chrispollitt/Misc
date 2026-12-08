@@ -57,16 +57,36 @@ eval { $r->reboot };
 like( $@, qr/confirm => 1/, 'reboot refused without confirm' );
 eval { $r->reboot( confirm => 'yes' ) };
 like( $@, qr/confirm => 1/, 'only confirm => 1' );
-mode('nosudo');
-eval { router()->reboot( confirm => 1 ) };
-like( $@, qr/refused the reboot \(sudo: a password is required\)/, 'sudo wanting a password is an error' );
-mode('reboot_ok');
-ok( router()->reboot( confirm => 1 ), 'connection dropping during reboot = success' );
+
+# the reboot itself goes through sudo-mfa: a stand-in that answers the way sudo-mfa and the box do
+my @fsudo = ( $^X, "$Bin/lib/fake_sudo_mfa.pl", 'cpbee' );
+sub sudo_mode { $ENV{FAKE_SUDO_MODE} = shift }
+sub rrouter { router( sudo => [@fsudo], @_ ) }
 mode('normal');
-ok( router()->reboot( confirm => 1 ), 'rc=0 = success' );
+sudo_mode('ok');
+ok( rrouter()->reboot( confirm => 1 ), 'rc=0 = success (and the script sent was systemctl reboot)' );
+sudo_mode('nosudo');
+eval { rrouter()->reboot( confirm => 1 ) };
+like( $@, qr/refused the reboot \(sudo-mfa: login failed \(it said: a password is required\); no answer from the script.*check that this works: \S+ \S+fake_sudo_mfa\.pl cpbee true\)/,
+    'sudo-mfa not getting in is an error, with what it said and what to try' );
+unlike( $@, qr/\[sudo\] password for/, '... prompt left out' );
+sudo_mode('rc1');
+eval { rrouter()->reboot( confirm => 1 ) };
+like( $@, qr/refused the reboot \(Failed to reboot system via logind: Access denied\)/, 'the box refusing: its message' );
+sudo_mode('dropped');
+ok( rrouter()->reboot( confirm => 1 ), 'connection dropping during reboot = success' );
+sudo_mode('silent');
+ok( rrouter()->reboot( confirm => 1 ), 'no output at all (ssh gone) = success too' );
+sudo_mode('hang');
+eval { rrouter( sudo_timeout => 1 )->reboot( confirm => 1 ) };
+like( $@, qr/no answer in 1s/, 'sudo-mfa hanging is not "going down"' );
+sudo_mode('ok');
 mode('down');
-eval { router()->reboot( confirm => 1 ) };
+eval { rrouter()->reboot( confirm => 1 ) };
 like( $@, qr/no output from cpbee/, 'unreachable box: reboot does NOT report success' );
+mode('normal');
+eval { Router::Cpbee->new( sudo => 'sudo -n' ) };
+like( $@, qr/bad sudo command/, 'sudo must be a list of words' );
 
 mode('normal');
 ok( router()->wait_until_up( timeout => 3, interval => 1 ), 'wait_until_up when it answers' );

@@ -22,7 +22,7 @@ uptime and load. On cpbee itself the script runs locally. About 0.5 s per call.
 | `internet_up(probe => 'host[:port]')` | link up + address + default route + networkd not `offline`; with `probe`, also one TCP connect from cpbee |
 | `device` | `hostname model kernel uptime_secs load1 load5 load15` |
 | `login`, `logout` | reachability check / no-op (kept for parity with the T3200M module) |
-| `reboot(confirm => 1)`, `wait_until_up` | `sudo -n systemctl reboot` on cpbee; **not run live**. Needs passwordless sudo for that command, otherwise it croaks and nothing happens. It takes the whole LAN offline |
+| `reboot(confirm => 1)`, `wait_until_up` | `systemctl reboot` as root through `sudo-mfa cpbee` (the vault must be unlocked; see DHCP reservations below); **not run live**. If `sudo-mfa` cannot get in it croaks and nothing happens; the connection dropping as the box goes down counts as success. It takes the whole LAN offline |
 
 ## DHCP reservations
 
@@ -93,7 +93,8 @@ prove -l t        # a few seconds, no cpbee needed
 
 `t/data/snapshot.txt` is a recorded-shape snapshot with invented MACs and documentation addresses.
 `t/lib/fake_ssh.pl` stands in for `ssh cpbee sh -s`, so the real pipe code runs in the tests, including ssh
-down, a timeout, a missing sudo password and the connection dropping during a reboot.
+down and a timeout. `t/lib/fake_sudo_mfa.pl` stands in for `sudo-mfa cpbee` (sudo-mfa not getting in, the box refusing, the connection dropping
+during a reboot, sudo-mfa hanging); `t/03-reserve.t` runs the real write script with `sh` against a temporary `dnsmasq.d`.
 
 ## Limits
 
