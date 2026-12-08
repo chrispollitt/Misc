@@ -73,6 +73,8 @@ unlike( $@, qr/\[sudo\] password for/, '... prompt left out' );
 sudo_mode('rc1');
 eval { rrouter()->reboot( confirm => 1 ) };
 like( $@, qr/refused the reboot \(Failed to reboot system via logind: Access denied\)/, 'the box refusing: its message' );
+sudo_mode('live');
+ok( rrouter()->reboot( confirm => 1 ), 'rc=0 followed by ssh\'s "Connection ... closed." is still success' );
 sudo_mode('dropped');
 ok( rrouter()->reboot( confirm => 1 ), 'connection dropping during reboot = success' );
 sudo_mode('silent');

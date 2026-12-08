@@ -167,9 +167,16 @@ sub fixture {
     like( $@, qr/no answer in 1s/, 'sudo-mfa hanging: timeout' );
     is( slurp( $f->{file} ), $HDR . $SPARE, '... file untouched' );
 
+    # ssh prints "Connection to cpbee closed." after the script's rc= line (seen live): the change still counts
+    spew( "$f->{dir}/trailer", "#!/bin/sh\n\"\$@\"\necho 'Connection to cpbee closed.'\n", 1 );
+    my $tr = $f->{new}->( sudo => [ "$f->{dir}/trailer" ] );
+    ok( $tr->reserve( mac => '02:00:00:00:10:dd', ip => '192.168.10.41', confirm => 1 ), 'text after the rc= line is ignored' );
+    like( slurp( $f->{file} ), qr/^dhcp-host=02:00:00:00:10:dd,192\.168\.10\.41$/m, '... and the change was made' );
+    unlink "$f->{dir}/trailer";
+
     my $nr = $f->{new}->( restart => '' );
     ok( $nr->reserve( mac => '02:00:00:00:10:cc', ip => '192.168.10.40', confirm => 1 ), 'restart => "" writes without restarting' );
-    is( nlines( $f->{restarts} ), 2, '... no further restart' );
+    is( nlines( $f->{restarts} ), 3, '... no further restart (the one before it was the trailer case)' );
 }
 
 # ---- how sudo-mfa is called
