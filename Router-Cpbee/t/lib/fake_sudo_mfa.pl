@@ -13,7 +13,8 @@ my ($b64) = $word =~ /\Aecho (\S+) \|/ or die "unexpected word: $word\n";
 my $script = MIME::Base64::decode_base64($b64);
 
 if ( $mode eq 'nosudo' ) {
-    print "[sudo] password for chris: \nsudo-mfa: login failed (it said: a password is required)\n";
+    # as seen live: the prompt has no newline, so sudo-mfa's message follows it on the same line
+    print "[sudo] password for chris: sudo-mfa: login failed (it said: a password is required)\n";
     exit 1;
 }
 if ( $mode eq 'hang' )    { sleep 10; exit 0 }
