@@ -476,7 +476,8 @@ my $SUDO_FAILED = qr/login failed|password rejected|code rejected|giving up|no n
 sub _root_check {
     my ( $self, $what, $out, %o ) = @_;
     $out =~ s/\r//g;
-    my ( $why, $rc ) = $out =~ /\A(.*?)\s*\brc=(\d+)\s*\z/s ? ( $1, $2 ) : ( $out, undef );
+    # the last rc=N counts; ssh may print more after it ("Connection to cpbee closed.")
+    my ( $why, $rc ) = $out =~ /\A(.*?)\s*\brc=(\d+)(?!.*\brc=\d)/s ? ( $1, $2 ) : ( $out, undef );
     return 1 if defined $rc && $rc == 0;
     # sudo-mfa shows its prompts and its own messages in the output: keep what is left once the prompts are gone
     # (a prompt has no newline after it, so sudo-mfa's own message often follows it on the same line: cut the prompt, keep the rest)
@@ -490,7 +491,7 @@ sub _root_check {
     croak "$self->{host} refused $what ($why)";
 }
 
-# Run a script as root on cpbee, by way of sudo-mfa (or whatever `sudo` names); returns its output, which ends in rc=N.
+# Run a script as root on cpbee, by way of sudo-mfa (or whatever `sudo` names); returns its output, which has rc=N in it (ssh may add a line after).
 sub _run_root {
     my ( $self, $body ) = @_;
     my $b64 = MIME::Base64::encode_base64( $body, '' );
